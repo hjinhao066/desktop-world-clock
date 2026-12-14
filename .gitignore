@@ -1,0 +1,12 @@
+.DS_Store
+.backup/
+build/
+dist/
+win-dist/
+tests/snapshots/
+ios/build/
+ios/*.xcodeproj/
+ios/*.log
+*.dmg
+*.zip
+*.exe
