@@ -7,14 +7,15 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace WorldClock;
 
 public sealed class ClockSurface : Border
 {
     private readonly Canvas _rootCanvas = new();
-    private readonly List<HorizonSunVisual> _horizonSuns = [];
-    private bool _animSubscribed;
+    private readonly List<HorizonVisual> _horizonMarkers = [];
+    private readonly DispatcherTimer _animTimer = new(DispatcherPriority.Render);
 
     public event Action? PreviousRequested;
     public event Action? NextRequested;
@@ -43,7 +44,8 @@ public sealed class ClockSurface : Border
         );
         ClipToBounds = true;
         Child = _rootCanvas;
-        Unloaded += (_, _) => StopAnimation();
+        Unloaded += (_, _) => _animTimer.Stop();
+        _animTimer.Tick += (_, _) => AnimateFrame();
     }
 
     public void RenderState(
@@ -63,9 +65,9 @@ public sealed class ClockSurface : Border
         _rootCanvas.Clip = new RectangleGeometry(new Rect(0, 0, cardWidth, GridMetrics.Height), GridMetrics.Radius, GridMetrics.Radius);
 
         _rootCanvas.Children.Clear();
-        _horizonSuns.Clear();
+        _horizonMarkers.Clear();
 
-        var readings = shownCities.Select(c => SolarMath.Read(c, now, use12Hour: use12Hour)).ToList();
+        var readings = shownCities.Select(c => SkyMath.Read(c, now, use12Hour: use12Hour)).ToList();
 
         // 1. Columns + Column ambient light + dividers + text + temp bars
         for (int i = 0; i < shownCities.Count; i++)
@@ -85,17 +87,16 @@ public sealed class ClockSurface : Border
         // 2. Solar horizon dashed line + Catmull-Rom path
         if (readings.Count > 0)
         {
-            AddSunPath(readings.Select(x => x.Elevation).ToList(), cardWidth);
+            AddSunPath(readings.Select(x => x.SkyHeight).ToList(), cardWidth);
         }
 
         // 3. Sky Markers on curve
         for (int i = 0; i < readings.Count; i++)
         {
             var r = readings[i];
-            var p = SolarMath.Phase(r);
             double cx = GridMetrics.Col * (i + 0.5);
-            double cy = (p == SkyPhase.Sunrise || p == SkyPhase.Sunset) ? GridMetrics.Horizon : SolarMath.CurveY(r.Elevation);
-            var marker = BuildSkyMarker(r, p);
+            double cy = SkyMath.CurveY(r.SkyHeight);
+            var marker = BuildSkyMarker(r);
             Canvas.SetLeft(marker, cx - 12);
             Canvas.SetTop(marker, cy - 12);
             _rootCanvas.Children.Add(marker);
@@ -122,18 +123,15 @@ public sealed class ClockSurface : Border
             _rootCanvas.Children.Add(gearBtn);
         }
 
-        if (allowAnimation && _horizonSuns.Count > 0)
+        if (allowAnimation && _horizonMarkers.Count > 0)
         {
-            StartAnimation();
-            UpdateHorizonSuns();
+            AnimateFrame();
+            _animTimer.Start();
         }
         else
         {
-            StopAnimation();
-            if (_horizonSuns.Count > 0)
-            {
-                UpdateHorizonSuns(fixedProgress: 0.5);
-            }
+            _animTimer.Stop();
+            foreach (var marker in _horizonMarkers) marker.Update(1.0);
         }
     }
 
@@ -175,8 +173,7 @@ public sealed class ClockSurface : Border
         };
         nameRow.Children.Add(nameText);
 
-        bool night = r.Elevation < -0.83;
-        var icon = hideWeatherIcon ? null : WeatherIcons.BuildConditionIcon(w?.Code, night);
+        var icon = hideWeatherIcon ? null : WeatherIcons.BuildConditionIcon(w?.Code, r.IsNight);
         if (icon != null)
         {
             if (icon is FrameworkElement fe)
@@ -321,12 +318,12 @@ public sealed class ClockSurface : Border
 
     private static void AddColumnLight(Canvas col, Reading r)
     {
-        double y = SolarMath.CurveY(r.Elevation);
-        double e = r.Elevation;
-        switch (SolarMath.Phase(r))
+        double y = SkyMath.CurveY(r.SkyHeight);
+        var phase = SkyMath.Phase(r);
+        switch (phase)
         {
             case SkyPhase.Day:
-                double k = Math.Sin(Math.Min(e, 90.0) * Math.PI / 180.0);
+                double k = r.SkyHeight;
                 col.Children.Add(new Rectangle
                 {
                     Width = GridMetrics.Col,
@@ -354,17 +351,23 @@ public sealed class ClockSurface : Border
 
             case SkyPhase.Sunrise:
             case SkyPhase.Sunset:
-                uint warm = SolarMath.Phase(r) == SkyPhase.Sunrise ? 0xF4A6A0u : 0xF2804Fu;
+            case SkyPhase.Moonrise:
+                var (glow, a0, a1, radius) = phase switch
+                {
+                    SkyPhase.Sunrise => (0xF4A6A0u, 0.30, 0.08, 58.0),
+                    SkyPhase.Sunset => (0xF2804Fu, 0.30, 0.08, 58.0),
+                    _ => (0xB98AE0u, 0.24, 0.06, 52.0),
+                };
                 var twiGrad = new RadialGradientBrush
                 {
                     Center = new Point(0.5, GridMetrics.Horizon / GridMetrics.Height),
                     GradientOrigin = new Point(0.5, GridMetrics.Horizon / GridMetrics.Height),
-                    RadiusX = (58.0 * 1.25) / GridMetrics.Col,
-                    RadiusY = (58.0 * 0.8) / GridMetrics.Height,
+                    RadiusX = (radius * 1.25) / GridMetrics.Col,
+                    RadiusY = (radius * 0.8) / GridMetrics.Height,
                     GradientStops =
                     {
-                        new(WeatherIcons.ColorFromHex(warm, (byte)(255 * 0.30)), 0.0),
-                        new(WeatherIcons.ColorFromHex(warm, (byte)(255 * 0.08)), 0.55),
+                        new(WeatherIcons.ColorFromHex(glow, (byte)(255 * a0)), 0.0),
+                        new(WeatherIcons.ColorFromHex(glow, (byte)(255 * a1)), 0.55),
                         new(Colors.Transparent, 1.0),
                     },
                 };
@@ -382,7 +385,7 @@ public sealed class ClockSurface : Border
                 {
                     Width = GridMetrics.Col,
                     Height = GridMetrics.Height,
-                    Fill = new SolidColorBrush(Color.FromArgb((byte)(255 * (0.10 + 0.12 * Math.Min(1.0, -e / 40.0))), 0, 0, 0)),
+                    Fill = new SolidColorBrush(Color.FromArgb((byte)(255 * (0.10 - 0.12 * r.SkyHeight)), 0, 0, 0)),
                     IsHitTestVisible = false,
                 });
                 var nightGrad = new RadialGradientBrush(
@@ -405,7 +408,7 @@ public sealed class ClockSurface : Border
         }
     }
 
-    private void AddSunPath(List<double> elevations, double width)
+    private void AddSunPath(List<double> heights, double width)
     {
         var horizon = new Line
         {
@@ -418,12 +421,12 @@ public sealed class ClockSurface : Border
         };
         _rootCanvas.Children.Add(horizon);
 
-        var pts = new List<Point> { new(0, SolarMath.CurveY(elevations[0])) };
-        for (int i = 0; i < elevations.Count; i++)
+        var pts = new List<Point> { new(0, SkyMath.CurveY(heights[0])) };
+        for (int i = 0; i < heights.Count; i++)
         {
-            pts.Add(new Point(GridMetrics.Col * (i + 0.5), SolarMath.CurveY(elevations[i])));
+            pts.Add(new Point(GridMetrics.Col * (i + 0.5), SkyMath.CurveY(heights[i])));
         }
-        pts.Add(new Point(width, SolarMath.CurveY(elevations[^1])));
+        pts.Add(new Point(width, SkyMath.CurveY(heights[^1])));
 
         var fig = new PathFigure { StartPoint = pts[0], IsClosed = false };
         for (int i = 0; i < pts.Count - 1; i++)
@@ -484,40 +487,28 @@ public sealed class ClockSurface : Border
         _rootCanvas.Children.Add(solidPath);
     }
 
-    private UIElement BuildSkyMarker(Reading r, SkyPhase phase)
+    private UIElement BuildSkyMarker(Reading r)
     {
-        switch (phase)
+        double lift = GridMetrics.Horizon - SkyMath.CurveY(r.SkyHeight);
+        switch (SkyMath.Phase(r))
         {
-            case SkyPhase.Day when r.Elevation >= 15:
-                return WeatherIcons.BuildFilledSunMarker();
-
             case SkyPhase.Day:
-                var dotHost = new Canvas { Width = 24, Height = 24 };
-                var dot = new Ellipse
-                {
-                    Width = 9,
-                    Height = 9,
-                    Fill = new LinearGradientBrush(
-                        WeatherIcons.ColorFromHex(0xFFE9B2),
-                        WeatherIcons.ColorFromHex(0xF6C46A),
-                        90),
-                    Effect = new DropShadowEffect { Color = WeatherIcons.ColorFromHex(0xFFC960), BlurRadius = 5, ShadowDepth = 0, Opacity = 0.5 },
-                };
-                Canvas.SetLeft(dot, 7.5);
-                Canvas.SetTop(dot, 7.5);
-                dotHost.Children.Add(dot);
-                return dotHost;
-
+                return WeatherIcons.BuildFilledSunMarker();
             case SkyPhase.Sunrise:
+                return Animated(new HorizonSunVisual(rising: true, lift));
             case SkyPhase.Sunset:
-                var hs = new HorizonSunVisual(rising: phase == SkyPhase.Sunrise);
-                _horizonSuns.Add(hs);
-                return hs.Root;
-
-            case SkyPhase.Night:
+                return Animated(new HorizonSunVisual(rising: false, lift));
+            case SkyPhase.Moonrise:
+                return Animated(new HorizonMoonVisual(drop: -lift));
             default:
                 return WeatherIcons.BuildFilledMoonMarker();
         }
+    }
+
+    private Canvas Animated(HorizonVisual visual)
+    {
+        _horizonMarkers.Add(visual);
+        return visual.Root;
     }
 
     private static Canvas BuildTempBar((double Low, double High)? t, double width)
@@ -644,109 +635,111 @@ public sealed class ClockSurface : Border
         return style;
     }
 
-    private void StartAnimation()
+    private void AnimateFrame()
     {
-        if (_animSubscribed) return;
-        CompositionTarget.Rendering += OnRenderFrame;
-        _animSubscribed = true;
+        var now = DateTimeOffset.UtcNow;
+        double p = TwilightCycle.Progress(now);
+        foreach (var marker in _horizonMarkers) marker.Update(p);
+        _animTimer.Interval = TwilightCycle.NextDelay(now);
     }
 
-    private void StopAnimation()
-    {
-        if (!_animSubscribed) return;
-        CompositionTarget.Rendering -= OnRenderFrame;
-        _animSubscribed = false;
-    }
+    /// <summary>0 before a, 1 after b, smooth in between.</summary>
+    private static double Ramp(double p, double a, double b) =>
+        0.5 - 0.5 * Math.Cos(Math.PI * Math.Clamp((p - a) / (b - a), 0.0, 1.0));
 
-    private void OnRenderFrame(object? sender, EventArgs e)
+    /// <summary>24x24 marker centred on the sun path. Update(1) is the resting pose.</summary>
+    private abstract class HorizonVisual
     {
-        if (_horizonSuns.Count == 0) { StopAnimation(); return; }
-        UpdateHorizonSuns();
-    }
+        protected const double SunTop = 5.5;
+        public Canvas Root { get; } = new() { Width = 24, Height = 24, IsHitTestVisible = false };
+        public abstract void Update(double p);
 
-    private void UpdateHorizonSuns(double? fixedProgress = null)
-    {
-        const double period = 3.2;
-        double t = fixedProgress ?? ((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0) % period) / period;
-        double ease = 0.5 - 0.5 * Math.Cos(Math.PI * t);
-        double fade = Math.Min(1.0, Math.Min(t * 6.0, (1.0 - t) * 6.0));
-        foreach (var hs in _horizonSuns)
+        /// <summary>Adds a sun that is cut off at the horizon line, `horizonY` px below the marker's top.</summary>
+        protected Ellipse AddSun(uint c0, uint c1, double horizonY)
         {
-            hs.Update(ease, fade);
+            var clip = new Canvas { Width = 24, Height = horizonY, ClipToBounds = true };
+            var sun = new Ellipse
+            {
+                Width = 13,
+                Height = 13,
+                Fill = new LinearGradientBrush(WeatherIcons.ColorFromHex(c0), WeatherIcons.ColorFromHex(c1), 90),
+                Effect = new DropShadowEffect { Color = WeatherIcons.ColorFromHex(c1), BlurRadius = 7, ShadowDepth = 0, Opacity = 0.6 },
+            };
+            Canvas.SetLeft(sun, 5.5);
+            clip.Children.Add(sun);
+            Root.Children.Add(clip);
+            return sun;
         }
     }
 
-    private sealed class HorizonSunVisual
+    /// <summary>Sun touching the horizon. `lift` = how far the marker's centre currently sits above the horizon line.</summary>
+    private sealed class HorizonSunVisual : HorizonVisual
     {
         private readonly bool _rising;
+        private readonly double _lift;
         private readonly Ellipse _sun;
-        private readonly Path _chevron;
-        public Canvas Root { get; }
 
-        public HorizonSunVisual(bool rising)
+        public HorizonSunVisual(bool rising, double lift)
         {
             _rising = rising;
+            _lift = lift;
             uint c0 = rising ? 0xFFE3A0u : 0xFFB36Bu;
             uint c1 = rising ? 0xF8A36Eu : 0xEC5F45u;
-
-            Root = new Canvas { Width = 24, Height = 24 };
-            var clipHost = new Canvas
-            {
-                Width = 24,
-                Height = 12,
-                ClipToBounds = true,
-            };
-            _sun = new Ellipse
-            {
-                Width = 11,
-                Height = 11,
-                Fill = new LinearGradientBrush(WeatherIcons.ColorFromHex(c0), WeatherIcons.ColorFromHex(c1), 90),
-                Effect = new DropShadowEffect { Color = WeatherIcons.ColorFromHex(c1), BlurRadius = 5, ShadowDepth = 0, Opacity = 0.5 },
-            };
-            Canvas.SetLeft(_sun, 6.5);
-            Canvas.SetTop(_sun, 6.5);
-            clipHost.Children.Add(_sun);
-            Root.Children.Add(clipHost);
+            _sun = AddSun(c0, c1, 12 + lift);
 
             var line = new Border
             {
-                Width = 20,
-                Height = 1.2,
-                CornerRadius = new CornerRadius(0.6),
+                Width = 26,
+                Height = 1.4,
+                CornerRadius = new CornerRadius(0.7),
                 Background = new LinearGradientBrush(
                     new GradientStopCollection
                     {
-                        new(Colors.Transparent, 0.0),
-                        new(WeatherIcons.ColorFromHex(c1, 230), 0.5),
-                        new(Colors.Transparent, 1.0),
+                        new(WeatherIcons.ColorFromHex(c1, 0), 0.0),
+                        new(WeatherIcons.ColorFromHex(c1, 242), 0.5),
+                        new(WeatherIcons.ColorFromHex(c1, 0), 1.0),
                     },
                     new Point(0, 0.5), new Point(1, 0.5)
                 ),
             };
-            Canvas.SetLeft(line, 2);
-            Canvas.SetTop(line, 11.4);
+            Canvas.SetLeft(line, -1);
+            Canvas.SetTop(line, 11.3 + lift);
             Root.Children.Add(line);
-
-            _chevron = new Path
-            {
-                Data = Geometry.Parse(rising ? "M 0 3 L 2.8 0 L 5.6 3" : "M 0 0 L 2.8 3 L 5.6 0"),
-                Stroke = new SolidColorBrush(WeatherIcons.ColorFromHex(c1)),
-                StrokeThickness = 1.4,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-            };
-            Canvas.SetLeft(_chevron, 17.5);
-            Canvas.SetTop(_chevron, 3.0);
-            Root.Children.Add(_chevron);
         }
 
-        public void Update(double ease, double fade)
+        public override void Update(double progress)
         {
-            double dy = _rising ? 5.0 - 9.0 * ease : -4.0 + 9.0 * ease;
-            Canvas.SetTop(_sun, 6.5 + dy);
-            _sun.Opacity = 0.35 + 0.65 * fade;
-            Canvas.SetTop(_chevron, 3.5 + (_rising ? -1.5 : 1.5) * ease);
-            _chevron.Opacity = fade;
+            double p = _rising ? 1.0 - progress : progress; // sunrise is the sunset played backwards
+            bool sinking = p < 0.7;
+            Canvas.SetTop(_sun, SunTop + (sinking ? (_lift + 8) * Ramp(p, 0, 0.65) : 0));
+            _sun.Opacity = sinking ? 1.0 : Ramp(p, 0.75, 1);
+        }
+    }
+
+    /// <summary>
+    /// After 18:00 the last of the sun slips under the horizon and the moon comes up into its place.
+    /// `drop` = how far the marker's centre currently sits below the horizon line.
+    /// </summary>
+    private sealed class HorizonMoonVisual : HorizonVisual
+    {
+        private readonly double _drop;
+        private readonly Ellipse _sun;
+        private readonly UIElement _moon;
+
+        public HorizonMoonVisual(double drop)
+        {
+            _drop = drop;
+            _sun = AddSun(0xFFB36B, 0xEC5F45, 12 - drop);
+            _moon = WeatherIcons.BuildFilledMoonMarker();
+            Root.Children.Add(_moon);
+        }
+
+        public override void Update(double p)
+        {
+            Canvas.SetTop(_sun, SunTop - _drop + 8 * Ramp(p, 0.12, 0.5));
+            _sun.Opacity = p < 0.5 ? Ramp(p, 0, 0.15) : 0;
+            Canvas.SetTop(_moon, p < 0.3 ? 0 : 9 * (1 - Ramp(p, 0.45, 1)));
+            _moon.Opacity = p < 0.3 ? 1 - Ramp(p, 0, 0.15) : Ramp(p, 0.45, 0.75);
         }
     }
 }

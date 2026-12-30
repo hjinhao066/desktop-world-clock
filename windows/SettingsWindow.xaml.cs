@@ -87,7 +87,7 @@ public partial class SettingsWindow : Window
         for (int i = 0; i < cities.Count; i++)
         {
             var city = cities[i];
-            var r = SolarMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
+            var r = SkyMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
 
             var row = new Grid { Margin = new Thickness(6, 4, 6, 4) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -158,7 +158,7 @@ public partial class SettingsWindow : Window
         foreach (var city in _searcher.Results)
         {
             bool added = selected.Any(c => CityStore.IsDuplicate(c, city));
-            var r = SolarMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
+            var r = SkyMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
 
             var row = new Grid { Margin = new Thickness(6, 4, 6, 4) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -224,7 +224,7 @@ public partial class SettingsWindow : Window
         foreach (var (city, btn, timeBlock) in _searchRows)
         {
             bool added = selected.Any(c => CityStore.IsDuplicate(c, city));
-            var r = SolarMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
+            var r = SkyMath.Read(city, now, use12Hour: _store.Settings.Use12Hour);
             timeBlock.Text = $"{r.Time}{(r.AmPm != null ? " " + r.AmPm : "")}";
             ApplyAddButtonState(btn, city, added);
         }

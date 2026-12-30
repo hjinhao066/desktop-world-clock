@@ -318,17 +318,20 @@ public sealed class CityStore
     }
 }
 
-public enum SkyPhase { Day, Sunrise, Sunset, Night }
+public enum SkyPhase { Day, Sunrise, Sunset, Moonrise, Night }
 
 public sealed record Reading(
     string Time,
     string? AmPm,
     string Date,
     int DayShift,
-    double Hour,
-    double Elevation
+    double Hour
 )
 {
+    /// <summary>Sun/moon height by local clock: 12:00 = 1 (top), 06:00/18:00 = 0 (horizon), 00:00 = -1 (bottom).</summary>
+    public double SkyHeight => -Math.Cos(Hour * Math.PI / 12.0);
+    public bool IsNight => Hour < 6 || Hour >= 18;
+
     public string DayLabel => DayShift switch
     {
         0 => "Today",
@@ -339,26 +342,8 @@ public sealed record Reading(
     };
 }
 
-public static class SolarMath
+public static class SkyMath
 {
-    public static double SolarElevation(double lat, double lon, DateTimeOffset at)
-    {
-        const double rad = Math.PI / 180.0;
-        double unix = at.ToUnixTimeMilliseconds() / 1000.0;
-        double d = unix / 86400.0 + 2440587.5 - 2451545.0;
-        double g = (357.529 + 0.98560028 * d) * rad;
-        double q = 280.459 + 0.98564736 * d;
-        double l = (q + 1.915 * Math.Sin(g) + 0.020 * Math.Sin(2 * g)) * rad;
-        double e = (23.439 - 0.00000036 * d) * rad;
-        double ra = Math.Atan2(Math.Cos(e) * Math.Sin(l), Math.Cos(l)) / rad;
-        double dec = Math.Asin(Math.Sin(e) * Math.Sin(l));
-        double gmst = (18.697374558 + 24.06570982441908 * d) % 24.0;
-        double ha = ((gmst * 15.0 + lon - ra) % 360.0) * rad;
-        double sinAlt = Math.Clamp(Math.Sin(lat * rad) * Math.Sin(dec) + Math.Cos(lat * rad) * Math.Cos(dec) * Math.Cos(ha), -1.0, 1.0);
-        double alt = Math.Asin(sinAlt);
-        return alt / rad;
-    }
-
     public static Reading Read(City city, DateTimeOffset at, TimeZoneInfo? localTz = null, bool use12Hour = false)
     {
         localTz ??= TimeZoneInfo.Local;
@@ -388,25 +373,38 @@ public static class SolarMath
             AmPm: ampm,
             Date: $"{there.Month}/{there.Day}",
             DayShift: dayShift,
-            Hour: h + m / 60.0,
-            Elevation: SolarElevation(city.Lat, city.Lon, at)
+            Hour: h + m / 60.0
         );
     }
 
-    public static SkyPhase Phase(Reading r)
+    public static SkyPhase Phase(Reading r) => r.Hour switch
     {
-        if (r.Elevation >= 4) return SkyPhase.Day;
-        if (r.Elevation >= -6) return r.Hour < 12 ? SkyPhase.Sunrise : SkyPhase.Sunset;
-        return SkyPhase.Night;
+        >= 6 and < 7 => SkyPhase.Sunrise,
+        >= 7 and < 17 => SkyPhase.Day,
+        >= 17 and < 18 => SkyPhase.Sunset,
+        >= 18 and < 19 => SkyPhase.Moonrise,
+        _ => SkyPhase.Night,
+    };
+
+    public static double CurveY(double skyHeight) =>
+        GridMetrics.Horizon - (skyHeight >= 0 ? GridMetrics.UpAmp : GridMetrics.DownAmp) * skyHeight;
+}
+
+/// <summary>Horizon animation: plays for 4 s, then holds still until the next 8 s cycle.</summary>
+public static class TwilightCycle
+{
+    public const double Move = 4.0, Period = 8.0;
+
+    public static double Progress(DateTimeOffset at) => Math.Min(1.0, Phase(at) / Move);
+
+    /// <summary>Time until the next frame is needed.</summary>
+    public static TimeSpan NextDelay(DateTimeOffset at)
+    {
+        double t = Phase(at);
+        return TimeSpan.FromSeconds(t < Move ? 0.030 : Period - t); // 30 ms: Windows timers round up to 15.6 ms steps
     }
 
-    public static double CurveY(double elevation)
-    {
-        const double rad = Math.PI / 180.0;
-        if (elevation >= 0)
-            return GridMetrics.Horizon - GridMetrics.UpAmp * Math.Sin(Math.Min(elevation, 90.0) * rad);
-        return GridMetrics.Horizon + GridMetrics.DownAmp * Math.Pow(Math.Min(1.0, -elevation / 50.0), 0.75);
-    }
+    private static double Phase(DateTimeOffset at) => at.ToUnixTimeMilliseconds() % (long)(Period * 1000) / 1000.0;
 }
 
 public static class GridMetrics
