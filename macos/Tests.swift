@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 func runMacSelfTests() -> Int {
     var passed = 0
@@ -13,15 +14,25 @@ func runMacSelfTests() -> Int {
         }
     }
 
-    // 1. Solar elevation sanity (solar noon at equator on vernal equinox ~2026-03-20T12:07Z at lon 0 should be > 85°)
+    // 1. Sun/moon arc follows the local clock: noon highest, midnight lowest, horizon at 06:00/18:00, same in every city
     let iso = ISO8601DateFormatter()
-    let eqNoon = iso.date(from: "2026-03-20T12:07:00Z")!
-    let eqElev = solarElevation(lat: 0, lon: 0, at: eqNoon)
-    check(eqElev > 85 && eqElev <= 90, "Solar elevation equinox noon at (0,0) = \(eqElev)")
-
-    let nyMidnight = iso.date(from: "2026-12-14T05:00:00Z")! // 00:00 EST in NY
-    let nyElev = solarElevation(lat: 40.71, lon: -74.01, at: nyMidnight)
-    check(nyElev < -50, "Solar elevation NY midnight = \(nyElev)")
+    let arcCities: [(String, Double, Double)] = [("America/New_York", 40.71, -74.01), ("Europe/London", 51.51, -0.13),
+                                                 ("Asia/Shanghai", 39.90, 116.40), ("Asia/Kolkata", 28.61, 77.21), ("Australia/Sydney", -33.87, 151.21)]
+    for (tz, lat, lon) in arcCities {
+        let c = City(id: tz, name: tz, country: "", tzId: tz, lat: lat, lon: lon)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = c.tz
+        for (month, day) in [(6, 21), (12, 30)] {
+            let y = (0..<24).map { h in
+                curveY(read(c, at: cal.date(from: DateComponents(year: 2026, month: month, day: day, hour: h))!).height)
+            }
+            check(abs(y[12] - (Grid.horizon - Grid.upAmp)) < 0.01, "\(tz) \(month)/\(day) noon at top = \(y[12])")
+            check(abs(y[0] - (Grid.horizon + Grid.downAmp)) < 0.01, "\(tz) \(month)/\(day) midnight at bottom = \(y[0])")
+            check(abs(y[6] - Grid.horizon) < 0.01 && abs(y[18] - Grid.horizon) < 0.01, "\(tz) \(month)/\(day) horizon at 6 and 18")
+            check((0..<12).allSatisfy { y[$0 + 1] < y[$0] }, "\(tz) \(month)/\(day) rises every hour from midnight to noon")
+            check((12..<23).allSatisfy { y[$0 + 1] > y[$0] }, "\(tz) \(month)/\(day) sinks every hour from noon to midnight")
+        }
+    }
 
     // 2. Timezone & cross-midnight dayShift + 12h/24h formatting
     let ny = City(id: "ny", name: "New York", country: "US", tzId: "America/New_York", lat: 40.71, lon: -74.01)
@@ -82,10 +93,25 @@ func runMacSelfTests() -> Int {
     check(lowHigh(nil) == "– / –", "Nil temp formatting")
     check(lowHigh((-2.4, 8.6)) == "-2° / 9°", "Celsius rounding")
     check(lowHigh((0, 10), fahrenheit) == "32° / 50°", "Fahrenheit conversion")
-    check(phase(Reading(time: "12:00", ampm: nil, date: "12/14", dayShift: 0, hour: 12, elevation: 25)) == .day, "Phase day")
-    check(phase(Reading(time: "07:00", ampm: nil, date: "12/14", dayShift: 0, hour: 7, elevation: 1)) == .sunrise, "Phase sunrise")
-    check(phase(Reading(time: "17:00", ampm: nil, date: "12/14", dayShift: 0, hour: 17, elevation: -2)) == .sunset, "Phase sunset")
-    check(phase(Reading(time: "23:00", ampm: nil, date: "12/14", dayShift: 0, hour: 23, elevation: -20)) == .night, "Phase night")
+    func at(_ h: Int, _ m: Int) -> Reading {
+        Reading(time: "", ampm: nil, date: "", dayShift: 0, hour: Double(h) + Double(m) / 60)
+    }
+    let phases: [(Int, Int, Phase, Bool)] = [
+        (0, 0, .night, true), (5, 59, .night, true), (6, 0, .sunrise, false), (6, 59, .sunrise, false),
+        (7, 0, .day, false), (12, 0, .day, false), (16, 59, .day, false), (17, 0, .sunset, false), (17, 59, .sunset, false),
+        (18, 0, .moonrise, true), (18, 59, .moonrise, true), (19, 0, .night, true), (23, 59, .night, true),
+    ]
+    for (h, m, want, night) in phases {
+        check(phase(at(h, m)) == want && at(h, m).isNight == night, "Phase at \(h):\(m) = \(phase(at(h, m)))")
+    }
+
+    // Horizon animation: 4s of frames, then holds until the next 8s cycle; dates always advance
+    let base = Date(timeIntervalSinceReferenceDate: 8 * 100_000_000)
+    let ticks = Array(TwilightCycle().entries(from: base, mode: .normal).prefix { $0 < base.addingTimeInterval(16) })
+    check(zip(ticks, ticks.dropFirst()).allSatisfy { $0 < $1 }, "Animation ticks strictly advance")
+    check((240...246).contains(ticks.count), "Two cycles = two 4s bursts, got \(ticks.count) frames")
+    check(TwilightCycle.progress(at: base) == 0 && TwilightCycle.progress(at: base.addingTimeInterval(2)) == 0.5
+          && TwilightCycle.progress(at: base.addingTimeInterval(6)) == 1, "Animation progress")
 
     // 5. CityStore persistence, deduplication, last-city guard, corrupt recovery
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wc-test-\(UUID().uuidString)")

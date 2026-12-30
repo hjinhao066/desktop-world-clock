@@ -1,6 +1,6 @@
 # WorldClock Desktop Widget (macOS + Windows)
 
-A lightweight desktop world-clock & weather widget with real-time solar elevation curve, sunrise/sunset animation, temperature range bar, and custom city selection.
+A lightweight desktop world-clock & weather widget with a sun & moon path, sunrise/sunset animation, temperature range bar, and custom city selection.
 
 ## One-Line Install
 
@@ -22,7 +22,7 @@ Or download the installers directly from [Releases](https://github.com/hjinhao06
 
 - **Customizable Cities**: Add, remove (at least 1), and reorder cities freely. Includes an offline 121-city catalog (with English & Chinese aliases) plus live global search via Open-Meteo Geocoding.
 - **Adaptive Layout**: Shows 1–5 cities side-by-side (`94×164` per column), or scrolls/pages cleanly when more than 5 cities are selected.
-- **Live Solar Path & Weather**: NOAA solar elevation curve, sunrise/sunset horizon animation, WMO weather icons, °C/°F daily min/max bar (`-20°C` to `40°C`), and 12/24-hour clock format.
+- **Sun & Moon Path & Weather**: macOS follows the local clock (noon highest, 6:00/18:00 on the horizon, midnight lowest) with sunrise, sunset and moonrise animation; Windows uses the NOAA solar elevation curve; WMO weather icons, °C/°F daily min/max bar (`-20°C` to `40°C`), and 12/24-hour clock format.
 - **Desktop Integration**:
   - **macOS (`macos/`)**: Universal Binary (`arm64` + `x86_64`), Menu Bar globe icon, right-click menu, desktop-level pinning or floating mode, Launch at Login (`SMAppService`).
   - **Windows (`windows/`)**: Self-contained `.NET 9` WPF single-file `WorldClock.exe`, System Tray icon, right-click menu, DPI-aware multi-monitor clamping, desktop pinning (`Win+D` resilient) or floating mode, optional startup & desktop shortcut.

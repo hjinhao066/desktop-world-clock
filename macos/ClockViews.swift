@@ -4,12 +4,11 @@ struct ColumnLight: View {
     let r: Reading
 
     var body: some View {
-        let y = curveY(r.elevation)
-        let e = r.elevation
+        let y = curveY(r.height)
         ZStack {
             switch phase(r) {
             case .day:
-                let k = sin(min(e, 90) * Double.pi / 180)
+                let k = r.height
                 Color.white.opacity(0.025 + 0.045 * k)
                 RadialGradient(colors: [hex(0xFFD58A, 0.10 + 0.10 * k), .clear],
                                center: UnitPoint(x: 0.5, y: y / Grid.height),
@@ -20,8 +19,13 @@ struct ColumnLight: View {
                                center: UnitPoint(x: 0.5, y: Grid.horizon / Grid.height),
                                startRadius: 0, endRadius: 58)
                     .scaleEffect(x: 1.25, y: 0.8, anchor: UnitPoint(x: 0.5, y: Grid.horizon / Grid.height))
+            case .moonrise:
+                RadialGradient(colors: [hex(0xB98AE0, 0.24), hex(0xB98AE0, 0.06), .clear],
+                               center: UnitPoint(x: 0.5, y: Grid.horizon / Grid.height),
+                               startRadius: 0, endRadius: 52)
+                    .scaleEffect(x: 1.25, y: 0.8, anchor: UnitPoint(x: 0.5, y: Grid.horizon / Grid.height))
             case .night:
-                Color.black.opacity(0.10 + 0.12 * min(1, -e / 40))
+                Color.black.opacity(0.10 - 0.12 * r.height)
                 RadialGradient(colors: [hex(0xA9B4FF, 0.07), .clear],
                                center: UnitPoint(x: 0.5, y: y / Grid.height),
                                startRadius: 0, endRadius: 30)
@@ -32,7 +36,7 @@ struct ColumnLight: View {
 }
 
 struct SunPath: View {
-    let elevations: [Double]
+    let heights: [Double]
     let width: CGFloat
 
     var body: some View {
@@ -42,12 +46,12 @@ struct SunPath: View {
             h.addLine(to: CGPoint(x: size.width, y: Grid.horizon))
             ctx.stroke(h, with: .color(.white.opacity(0.20)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
 
-            guard !elevations.isEmpty else { return }
-            var pts = [CGPoint(x: 0, y: curveY(elevations[0]))]
-            for (i, e) in elevations.enumerated() {
+            guard !heights.isEmpty else { return }
+            var pts = [CGPoint(x: 0, y: curveY(heights[0]))]
+            for (i, e) in heights.enumerated() {
                 pts.append(CGPoint(x: Grid.col * (CGFloat(i) + 0.5), y: curveY(e)))
             }
-            pts.append(CGPoint(x: size.width, y: curveY(elevations[elevations.count - 1])))
+            pts.append(CGPoint(x: size.width, y: curveY(heights[heights.count - 1])))
 
             var p = Path()
             p.move(to: pts[0])
@@ -79,37 +83,93 @@ struct SunPath: View {
     }
 }
 
+/// Plays the horizon animation for `move` seconds, then holds still so it doesn't redraw all hour.
+struct TwilightCycle: TimelineSchedule {
+    static let move = 4.0, period = 8.0
+
+    static func progress(at date: Date) -> Double {
+        let t = date.timeIntervalSinceReferenceDate
+        return min(1, (t - (t / period).rounded(.down) * period) / move)
+    }
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        sequence(first: start) { d in
+            let t = d.timeIntervalSinceReferenceDate
+            let cycle = (t / Self.period).rounded(.down) * Self.period
+            let next = t < cycle + Self.move ? min(t + 1 / 30, cycle + Self.move) : cycle + Self.period
+            return Date(timeIntervalSinceReferenceDate: next)
+        }
+    }
+}
+
+/// 0 before `a`, 1 after `b`, smooth in between.
+private func ramp(_ p: Double, _ a: Double, _ b: Double) -> Double {
+    let x = min(1, max(0, (p - a) / (b - a)))
+    return 0.5 - 0.5 * cos(Double.pi * x)
+}
+
+/// Sun touching the horizon. `lift` = how far the marker's centre currently sits above the horizon line.
 struct HorizonSun: View {
     let rising: Bool
+    let lift: CGFloat
+    let progress: Double
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
-            let period = 3.2
-            let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-            let ease = 0.5 - 0.5 * cos(Double.pi * t)
-            let dy = rising ? 5 - 9 * ease : -4 + 9 * ease
-            let fade = min(1, t * 6, (1 - t) * 6)
-            let c: (UInt32, UInt32) = rising ? (0xFFE3A0, 0xF8A36E) : (0xFFB36B, 0xEC5F45)
-            ZStack {
-                Circle()
-                    .fill(LinearGradient(colors: [hex(c.0), hex(c.1)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 11, height: 11)
-                    .shadow(color: hex(c.1, 0.5), radius: 3)
-                    .offset(y: dy)
-                    .opacity(0.35 + 0.65 * fade)
-                    .frame(width: 24, height: 24)
-                    .mask(alignment: .top) { Rectangle().frame(width: 24, height: 12) }
-                Capsule()
-                    .fill(LinearGradient(colors: [.clear, hex(c.1, 0.9), .clear], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 20, height: 1.2)
-                Image(systemName: rising ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 6.5, weight: .heavy))
-                    .foregroundStyle(hex(c.1))
-                    .offset(x: 11, y: -7 + (rising ? -1.5 : 1.5) * ease)
-                    .opacity(fade)
-            }
-            .frame(width: 24, height: 24)
+        let p = rising ? 1 - progress : progress        // sunrise is the sunset played backwards
+        let sink = (lift + 8) * CGFloat(ramp(p, 0, 0.65))
+        let back = ramp(p, 0.75, 1)
+        let c: (UInt32, UInt32) = rising ? (0xFFE3A0, 0xF8A36E) : (0xFFB36B, 0xEC5F45)
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: [hex(c.0), hex(c.1)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 13, height: 13)
+                .shadow(color: hex(c.1, 0.6), radius: 3.5)
+                .offset(y: p < 0.7 ? sink : 0)
+                .opacity(p < 0.7 ? 1 : back)
+                .frame(width: 26, height: 26)
+                .mask(alignment: .top) { Rectangle().frame(width: 26, height: 13 + lift) }
+            Capsule()
+                .fill(LinearGradient(colors: [.clear, hex(c.1, 0.95), .clear], startPoint: .leading, endPoint: .trailing))
+                .frame(width: 26, height: 1.4)
+                .offset(y: lift)
         }
+        .frame(width: 26, height: 26)
+    }
+}
+
+/// After 18:00 the last of the sun slips under the horizon and the moon comes up into its place.
+/// `drop` = how far the marker's centre currently sits below the horizon line.
+struct HorizonMoon: View {
+    let drop: CGFloat
+    let progress: Double
+
+    var body: some View {
+        let p = progress
+        let sun = ramp(p, 0, 0.15)
+        let moon = p < 0.3 ? 1 - ramp(p, 0, 0.15) : ramp(p, 0.45, 0.75)
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: [hex(0xFFB36B), hex(0xEC5F45)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 13, height: 13)
+                .offset(y: 8 * CGFloat(ramp(p, 0.12, 0.5)))
+                .opacity(p < 0.5 ? sun : 0)
+                .frame(width: 26, height: 26)
+                .mask(alignment: .top) { Rectangle().frame(width: 26, height: 13) }
+                .offset(y: -drop)
+            MoonGlyph()
+                .offset(y: p < 0.3 ? 0 : 9 * CGFloat(1 - ramp(p, 0.45, 1)))
+                .opacity(moon)
+        }
+        .frame(width: 26, height: 26)
+    }
+}
+
+struct MoonGlyph: View {
+    var body: some View {
+        Image(systemName: "moon.fill")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(hex(0xE6E9FF))
+            .shadow(color: hex(0xB5BEFF, 0.5), radius: 3)
     }
 }
 
@@ -117,31 +177,25 @@ struct SkyMarker: View {
     let r: Reading
 
     var body: some View {
-        let e = r.elevation
+        let lift = Grid.horizon - curveY(r.height)
         Group {
             switch phase(r) {
-            case .day where e >= 15:
+            case .day:
                 Image(systemName: "sun.max.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(hex(0xFFE29C))
                     .shadow(color: hex(0xFFC960, 0.55), radius: 3)
-            case .day:
-                Circle()
-                    .fill(LinearGradient(colors: [hex(0xFFE9B2), hex(0xF6C46A)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 9, height: 9)
-                    .shadow(color: hex(0xFFC960, 0.5), radius: 3)
             case .sunrise:
-                HorizonSun(rising: true)
+                TimelineView(TwilightCycle()) { HorizonSun(rising: true, lift: lift, progress: TwilightCycle.progress(at: $0.date)) }
             case .sunset:
-                HorizonSun(rising: false)
+                TimelineView(TwilightCycle()) { HorizonSun(rising: false, lift: lift, progress: TwilightCycle.progress(at: $0.date)) }
+            case .moonrise:
+                TimelineView(TwilightCycle()) { HorizonMoon(drop: -lift, progress: TwilightCycle.progress(at: $0.date)) }
             case .night:
-                Image(systemName: "moon.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(hex(0xE6E9FF))
-                    .shadow(color: hex(0xB5BEFF, 0.5), radius: 3)
+                MoonGlyph()
             }
         }
-        .frame(width: 24, height: 24)
+        .frame(width: 26, height: 26)
     }
 }
 
@@ -178,7 +232,6 @@ struct CityColumn: View {
 
     var body: some View {
         let t = w?.today(in: city.tz, at: date)
-        let night = r.elevation < -0.83
         let inner = Grid.col - Grid.pad * 2
         ZStack(alignment: .top) {
             HStack(spacing: 3.5) {
@@ -187,7 +240,7 @@ struct CityColumn: View {
                     .foregroundStyle(.white.opacity(0.86))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                if !reserveSettingsSpace, let s = conditionSymbol(w?.code, night: night) {
+                if !reserveSettingsSpace, let s = conditionSymbol(w?.code, night: r.isNight) {
                     Image(systemName: s)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.white.opacity(0.7))
@@ -279,11 +332,10 @@ struct ClockFace: View {
                         .transition(.opacity)
                 }
             }
-            SunPath(elevations: readings.map(\.elevation), width: cardSize.width)
+            SunPath(heights: readings.map(\.height), width: cardSize.width)
             ForEach(Array(readings.enumerated()), id: \.offset) { i, r in
                 SkyMarker(r: r)
-                    .position(x: Grid.col * (CGFloat(i) + 0.5),
-                              y: phase(r) == .sunrise || phase(r) == .sunset ? Grid.horizon : curveY(r.elevation))
+                    .position(x: Grid.col * (CGFloat(i) + 0.5), y: curveY(r.height))
             }
 
             if showHoverControls {

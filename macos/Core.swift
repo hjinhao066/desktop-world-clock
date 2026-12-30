@@ -211,24 +211,6 @@ final class CityStore: ObservableObject {
     }
 }
 
-// MARK: - Solar Elevation (NOAA simplified formula, < 1° error)
-
-func solarElevation(lat: Double, lon: Double, at date: Date) -> Double {
-    let rad = Double.pi / 180
-    let d = date.timeIntervalSince1970 / 86400 + 2440587.5 - 2451545.0
-    let g = (357.529 + 0.98560028 * d) * rad
-    let q = 280.459 + 0.98564736 * d
-    let L = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad
-    let e = (23.439 - 0.00000036 * d) * rad
-    let ra = atan2(cos(e) * sin(L), cos(L)) / rad
-    let dec = asin(sin(e) * sin(L))
-    let gmst = (18.697374558 + 24.06570982441908 * d).truncatingRemainder(dividingBy: 24)
-    let ha = ((gmst * 15 + lon - ra).truncatingRemainder(dividingBy: 360)) * rad
-    let sinAlt = min(1.0, max(-1.0, sin(lat * rad) * sin(dec) + cos(lat * rad) * cos(dec) * cos(ha)))
-    let alt = asin(sinAlt)
-    return alt / rad
-}
-
 // MARK: - Time & Reading
 
 struct Reading: Equatable {
@@ -237,7 +219,10 @@ struct Reading: Equatable {
     let date: String         // M/d
     let dayShift: Int        // +1 Tomorrow, -1 Yesterday, 0 Today
     let hour: Double         // local 24h hour (with minutes)
-    let elevation: Double    // degrees
+
+    /// Sun/moon height by local clock: 12:00 = 1 (top), 06:00/18:00 = 0 (horizon), 00:00 = -1 (bottom)
+    var height: Double { -cos(hour * Double.pi / 12) }
+    var isNight: Bool { !(6..<18).contains(hour) }
 
     var dayLabel: String {
         switch dayShift {
@@ -283,8 +268,7 @@ func read(_ city: City, at date: Date, localTZ: TimeZone = .current, use12Hour: 
         ampm: ampm,
         date: "\(c.month ?? 0)/\(c.day ?? 0)",
         dayShift: diff,
-        hour: Double(h) + Double(m) / 60.0,
-        elevation: solarElevation(lat: city.lat, lon: city.lon, at: date)
+        hour: Double(h) + Double(m) / 60.0
     )
 }
 
@@ -752,16 +736,18 @@ enum Grid {
     }
 }
 
-enum Phase: Equatable { case day, sunrise, sunset, night }
+enum Phase: Equatable { case day, sunrise, sunset, moonrise, night }
 
 func phase(_ r: Reading) -> Phase {
-    if r.elevation >= 4 { return .day }
-    if r.elevation >= -6 { return r.hour < 12 ? .sunrise : .sunset }
-    return .night
+    switch r.hour {
+    case 6..<7: return .sunrise
+    case 7..<17: return .day
+    case 17..<18: return .sunset
+    case 18..<19: return .moonrise
+    default: return .night
+    }
 }
 
-func curveY(_ e: Double) -> CGFloat {
-    let rad = Double.pi / 180
-    if e >= 0 { return Grid.horizon - Grid.upAmp * CGFloat(sin(min(e, 90) * rad)) }
-    return Grid.horizon + Grid.downAmp * CGFloat(pow(min(1, -e / 50), 0.75))
+func curveY(_ height: Double) -> CGFloat {
+    Grid.horizon - (height >= 0 ? Grid.upAmp : Grid.downAmp) * CGFloat(height)
 }
